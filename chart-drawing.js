@@ -29,6 +29,38 @@
     }
   }
 
+  // 将前三段形成的中枢核心与后续延伸分开显示：延伸仍属于中枢，
+  // 外框沿用原有单矩形填充；核心段用实线强调，延伸段以虚线边界区分。
+  function drawCenterSpan(ctx, X, Y, gapBar, halfGapBar, cc, palette, opts) {
+    const x = X(cc.startRaw) - halfGapBar
+    const w = X(cc.endRaw) - X(cc.startRaw) + gapBar
+    const coreTop = Y(cc.zsHigh)
+    const coreHeight = Y(cc.zsLow) - coreTop
+    const hasExtension = cc.endRaw > cc.coreEndRaw
+    drawCenterRect(ctx, x, coreTop, w, coreHeight, palette.fill, palette.border,
+      Object.assign({}, opts, { label: undefined, dashed: hasExtension || !!(opts && opts.dashed) }))
+
+    // 初始核心 = 第一个到第三个元素的时间跨度。
+    const coreRight = X(cc.coreEndRaw) + halfGapBar
+    if (typeof ctx.setLineDash === 'function') ctx.setLineDash([])
+    ctx.strokeStyle = palette.border
+    ctx.lineWidth = 1.6
+    ctx.beginPath()
+    ctx.moveTo(x, coreTop)
+    ctx.lineTo(coreRight, coreTop)
+    ctx.lineTo(coreRight, coreTop + coreHeight)
+    ctx.lineTo(x, coreTop + coreHeight)
+    ctx.stroke()
+    if (opts && opts.label) {
+      ctx.fillStyle = palette.border
+      ctx.font = 'bold 9px system-ui, -apple-system, "Segoe UI", sans-serif'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'top'
+      ctx.fillText(opts.label, x + 3, coreTop + 2)
+    }
+    if (opts && opts.dashed && typeof ctx.setLineDash === 'function') ctx.setLineDash([])
+  }
+
   // 二分查找：首个 getKey(element) >= v 的下标（数组按 getKey 单调递增）
   function lowerBound(arr, getKey, v) {
     let lo = 0
@@ -130,11 +162,9 @@
       ctx.textAlign = 'left'
       ctx.textBaseline = 'top'
       forEachVisible(chanState.segmentCenters, (z) => z.startRaw, (z) => z.endRaw, from, to, (cc) => {
-        const x = X(cc.startRaw) - halfGapBar
-        const w = X(cc.endRaw) - X(cc.startRaw) + gapBar
         const up = centerDirOfCached(cc) === 'up'
         const palette = centerPalette(up)
-        drawCenterRect(ctx, x, Y(cc.zsHigh), w, Y(cc.zsLow) - Y(cc.zsHigh), palette.fill, palette.border, { label: '线段中枢' })
+        drawCenterSpan(ctx, X, Y, gapBar, halfGapBar, cc, palette, { label: '线段中枢' })
         // 上下轨价格标签（画在右轨外侧）
         ctx.fillStyle = palette.border
         ctx.fillText(fmtPrice(cc.zsHigh), X(cc.endRaw) + 4, Y(cc.zsHigh) - 4)
@@ -143,13 +173,10 @@
     }
     if (opts.strokeCenter) {
       forEachVisible(chanState.strokeCenters, (z) => z.startRaw, (z) => z.endRaw, from, to, (cc) => {
-        const x = X(cc.startRaw) - halfGapBar
-        const w = X(cc.endRaw) - X(cc.startRaw) + gapBar
         const up = centerDirOfCached(cc) === 'up'
         const palette = centerPalette(up)
-        drawCenterRect(
-          ctx, x, Y(cc.zsHigh), w, Y(cc.zsLow) - Y(cc.zsHigh),
-          palette.fill, palette.border,
+        drawCenterSpan(
+          ctx, X, Y, gapBar, halfGapBar, cc, palette,
           { label: '笔中枢', dashed: true }
         )
       })

@@ -32,8 +32,10 @@
         }
         centers.push({
           startIndex: i,
+          coreEndIndex: i + minElements - 1,
           endIndex: j - 1,
           startRaw: items[i].fromRaw,
+          coreEndRaw: items[i + minElements - 1].toRaw,
           endRaw: items[j - 1].toRaw,
           zsLow,
           zsHigh
