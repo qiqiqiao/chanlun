@@ -145,7 +145,8 @@ Implements the feature-sequence method as described in Lessons 67/71 of the orig
 
 - Segment centers (high level): thick solid border, labeled "线段中枢".
 - Stroke centers (low level): thin dashed border, labeled "笔中枢".
-- Both display upper/lower price tags and follow the candle up/down color scheme (switchable via the red-up/green-down toggle).
+- The box only covers the center's core span (`startRaw` → `coreEndRaw`, the first three strokes/segments forming the overlap); the extension is not drawn so the box stays short and does not cover price action after leaving the center.
+- Both display upper/lower price tags (next to the core span's right edge) and follow the candle up/down color scheme (switchable via the red-up/green-down toggle).
 
 **Divergence markers:**
 

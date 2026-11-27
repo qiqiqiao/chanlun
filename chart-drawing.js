@@ -29,36 +29,16 @@
     }
   }
 
-  // 将前三段形成的中枢核心与后续延伸分开显示：延伸仍属于中枢，
-  // 外框沿用原有单矩形填充；核心段用实线强调，延伸段以虚线边界区分。
+  // 只框出中枢的核心区间：第一个到第三个元素（笔/线段）的时间跨度，
+  // 即「中枢开始 → 中枢形成结束」这两个位置之间。
+  // 后续延伸段虽仍属于中枢，但一起铺进矩形会把框拉得很长、盖住离开中枢
+  // 后的走势；这里不再绘制延伸部分，价格区间（上下轨）保持不变。
   function drawCenterSpan(ctx, X, Y, gapBar, halfGapBar, cc, palette, opts) {
     const x = X(cc.startRaw) - halfGapBar
-    const w = X(cc.endRaw) - X(cc.startRaw) + gapBar
-    const coreTop = Y(cc.zsHigh)
-    const coreHeight = Y(cc.zsLow) - coreTop
-    const hasExtension = cc.endRaw > cc.coreEndRaw
-    drawCenterRect(ctx, x, coreTop, w, coreHeight, palette.fill, palette.border,
-      Object.assign({}, opts, { label: undefined, dashed: hasExtension || !!(opts && opts.dashed) }))
-
-    // 初始核心 = 第一个到第三个元素的时间跨度。
-    const coreRight = X(cc.coreEndRaw) + halfGapBar
-    if (typeof ctx.setLineDash === 'function') ctx.setLineDash([])
-    ctx.strokeStyle = palette.border
-    ctx.lineWidth = 1.6
-    ctx.beginPath()
-    ctx.moveTo(x, coreTop)
-    ctx.lineTo(coreRight, coreTop)
-    ctx.lineTo(coreRight, coreTop + coreHeight)
-    ctx.lineTo(x, coreTop + coreHeight)
-    ctx.stroke()
-    if (opts && opts.label) {
-      ctx.fillStyle = palette.border
-      ctx.font = 'bold 9px system-ui, -apple-system, "Segoe UI", sans-serif'
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'top'
-      ctx.fillText(opts.label, x + 3, coreTop + 2)
-    }
-    if (opts && opts.dashed && typeof ctx.setLineDash === 'function') ctx.setLineDash([])
+    const w = X(cc.coreEndRaw) - X(cc.startRaw) + gapBar
+    const top = Y(cc.zsHigh)
+    const h = Y(cc.zsLow) - top
+    drawCenterRect(ctx, x, top, w, h, palette.fill, palette.border, opts)
   }
 
   // 二分查找：首个 getKey(element) >= v 的下标（数组按 getKey 单调递增）
@@ -165,10 +145,10 @@
         const up = centerDirOfCached(cc) === 'up'
         const palette = centerPalette(up)
         drawCenterSpan(ctx, X, Y, gapBar, halfGapBar, cc, palette, { label: '线段中枢' })
-        // 上下轨价格标签（画在右轨外侧）
+        // 上下轨价格标签（贴着核心区间右边界外侧）
         ctx.fillStyle = palette.border
-        ctx.fillText(fmtPrice(cc.zsHigh), X(cc.endRaw) + 4, Y(cc.zsHigh) - 4)
-        ctx.fillText(fmtPrice(cc.zsLow), X(cc.endRaw) + 4, Y(cc.zsLow) - 1)
+        ctx.fillText(fmtPrice(cc.zsHigh), X(cc.coreEndRaw) + 4, Y(cc.zsHigh) - 4)
+        ctx.fillText(fmtPrice(cc.zsLow), X(cc.coreEndRaw) + 4, Y(cc.zsLow) - 1)
       })
     }
     if (opts.strokeCenter) {

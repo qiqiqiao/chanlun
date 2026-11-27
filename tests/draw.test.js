@@ -168,9 +168,17 @@ t('drawChan：横跨左边界的线段中枢被绘制（端到端回归）', () 
 
   const fills = rects.filter((r) => r.kind === 'fill')
   assert(fills.length >= 1, '窗口 [2500,3000] 下必须绘制线段中枢（旧版漏画）')
-  // 找到对应 [1893-2989] 中枢的矩形：x = 1893 - 4 = 1889, w = (2989-1893) + 8 = 1104
-  const hit = fills.find((r) => Math.abs(r.x - 1889) < 0.01 && Math.abs(r.w - 1104) < 0.01)
-  assert(hit, '绘制矩形必须覆盖中枢 [1893-2989] 的 x 范围，实际: ' + JSON.stringify(fills))
+  // 框只框出核心区间 [startRaw, coreEndRaw]：x = startRaw - halfGapBar，
+  // w = (coreEndRaw - startRaw) + gapBar；不再把后续延伸段一起铺进矩形。
+  const cc = centers.find((z) => z.startRaw < 2500 && z.endRaw >= 2500)
+  assert(cc, '应存在横跨左边界的线段中枢')
+  assert(cc.coreEndRaw < cc.endRaw, '该中枢应带延伸段，才能验证框被收窄')
+  const expectedX = cc.startRaw - 4
+  const expectedW = cc.coreEndRaw - cc.startRaw + 8
+  const hit = fills.find((r) => Math.abs(r.x - expectedX) < 0.01 && Math.abs(r.w - expectedW) < 0.01)
+  assert(hit, '框必须只覆盖核心区间 [' + cc.startRaw + '-' + cc.coreEndRaw + ']，实际: ' + JSON.stringify(fills))
+  const fullW = cc.endRaw - cc.startRaw + 8
+  assert(!fills.some((r) => Math.abs(r.w - fullW) < 0.01), '不应再绘制拉到 endRaw 的长框')
 })
 
 t('centerDirOf：中枢方向 = 价格进入中枢前的最后一条线段方向', () => {
