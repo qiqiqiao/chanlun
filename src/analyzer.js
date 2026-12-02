@@ -43,7 +43,18 @@
       let macdKg = 0
       // 笔/线段动量缓存：keyed by (fromRaw, toRaw, dir)，dirtyFrom = 最近一次 hists
       // 变化的最左侧下标（hists 只在尾部变化），toRaw < dirtyFrom 的窗口可复用上次结果。
+      // cache = { map: Map<fromRaw, Map<toRaw*2+dirBit, number>>, dirtyFrom }。
       const momCache = { map: new Map(), dirtyFrom: Infinity }
+      const MOM_CACHE_MAX_ENTRIES = 512
+
+      // 动量缓存容量控制：map 只随 fromRaw 单调增长（K线只追加），
+      // 超过上限时淘汰最早插入（最小 fromRaw）的条目，避免长时运行下内存无界增长。
+      // 缓存仅是性能优化，缺失重计算即可，不影响结果一致性。
+      function pruneMomCache() {
+        while (momCache.map.size > MOM_CACHE_MAX_ENTRIES) {
+          momCache.map.delete(momCache.map.keys().next().value)
+        }
+      }
       let merged = []
       let dirs = []
       let fxAll = [] // 过滤后的分型流（喂给笔状态机）
@@ -153,6 +164,7 @@
         divergences = calcDivergencesWithContext(divCtx)
         // 动量缓存已同步到当前 hists，重置脏区间
         momCache.dirtyFrom = Infinity
+        pruneMomCache()
       }
 
       // 分型重判 → 交替过滤重建 → 笔重放 → 线段/中枢重扫（增量核心）
@@ -319,6 +331,7 @@
           if (divCtx) {
             divergences = refreshDivergenceTail(divCtx, divergences, momCache.dirtyFrom)
             momCache.dirtyFrom = Infinity
+            pruneMomCache()
           } else {
             recalcDivergences()
           }

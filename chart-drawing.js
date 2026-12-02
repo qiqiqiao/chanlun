@@ -98,18 +98,29 @@
   // 中枢方向：价格进入中枢前的最后一条线段方向。
   // 中枢是两段趋势之间的震荡，用“进入中枢的走向”判定最贴近缠论直觉；
   // 颜色本身由 centerPalette 跟随当前 K 线涨跌配色。
-  function centerDirOf(segments, cc) {
-    let incoming = null
-    for (const s of segments) {
-      if (s.toRaw <= cc.startRaw) incoming = s
-      else break
+  // segments 按 toRaw 单调递增，使用二分查找替代线性扫描（O(log n) vs O(n)）。
+  function centerDirOf(segments, segToRaws, cc) {
+    const n = segments.length
+    const startRaw = cc.startRaw
+    // 最后一个 toRaw <= startRaw 的线段
+    let lo = 0
+    let hi = n
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (segToRaws[mid] <= startRaw) lo = mid + 1
+      else hi = mid
     }
-    if (!incoming) {
-      for (const s of segments) {
-        if (s.toRaw >= cc.startRaw) { incoming = s; break }
-      }
+    const idx = lo - 1
+    if (idx >= 0) return segments[idx].dir
+    // 没有线段在中心起点前结束：取第一个 toRaw >= startRaw 的线段
+    lo = 0
+    hi = n
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (segToRaws[mid] < startRaw) lo = mid + 1
+      else hi = mid
     }
-    return incoming ? incoming.dir : 'up'
+    return lo < n ? segments[lo].dir : 'up'
   }
 
   function drawChan({ ctx, chart, indicator, bounding, xAxis, yAxis }) {
@@ -124,13 +135,14 @@
     const X = (rawIndex) => xAxis.convertToPixel(rawIndex)
     const Y = (value) => yAxis.convertToPixel(value)
 
-    // 中枢方向缓存：centerDirOf 会扫描全部线段，同一中心在本次重绘中可能被两次查询
-    // （线段中枢 + 笔中枢），缓存避免重复 O(线段数) 扫描。
+    // 中枢方向缓存：centerDirOf 使用二分查找 O(log 线段数)，同一中心在本次重绘中可能被两次查询
+    // （线段中枢 + 笔中枢），缓存避免重复计算。
+    const segToRaws = chanState.segments.map((s) => s.toRaw)
     const centerDirCache = new Map()
     const centerDirOfCached = (cc) => {
       let dir = centerDirCache.get(cc)
       if (dir === undefined) {
-        dir = centerDirOf(chanState.segments, cc)
+        dir = centerDirOf(chanState.segments, segToRaws, cc)
         centerDirCache.set(cc, dir)
       }
       return dir
@@ -372,7 +384,7 @@
     return true
   }
 
-    return { drawCenterRect, lowerBound, visibleInRange, forEachVisible, fmtPrice, fillTextBackground, centerDirOf, drawChan, drawChanDiv }
+  return { drawCenterRect, lowerBound, visibleInRange, forEachVisible, fmtPrice, fillTextBackground, centerDirOf, drawChan, drawChanDiv }
   }
 
   const api = { create: createChartDrawing }
