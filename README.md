@@ -128,7 +128,7 @@ Update logic (`createRealtimeUpdater`):
 Implements the feature-sequence method as described in Lessons 67/71 of the original Chan Theory.
 
 - Uses a state machine with `pending` (second-type situations/gaps) and negation handling (`negExtreme`).
-- Each segment includes a `features` array for visualization: the direction-specific strokes used in the scan.
+- Each segment includes a `features` array (feature-sequence data): the direction-specific strokes used in the scan. Output data only — not drawn on the chart.
 - Critical fix (2024-08): corrected a bug where `features` incorrectly merged pending features on negation. Regression tests cover seeds 52, 145, and 209.
 - Segment destruction (extension rule, not literal Lessons 67/71; disabled by default): while a segment extends, if any stroke's extreme exceeds the segment-start extreme (up: stroke low < start low; down: stroke high > start high), the old segment ends at the breaching stroke's start and a new reversed segment begins there (marked `destroyed: true`). Only applies to established segments (≥3 strokes). Enable via `config.segment.destroyOnBreach = true` (or the UI toggle); destroyed segments are drawn as yellow dashed lines.
 
@@ -155,12 +155,6 @@ Implements the feature-sequence method as described in Lessons 67/71 of the orig
 - Unfinished last stroke: gray dashed warning ring (`预警`), visually distinct from confirmed divergences.
 - Up/down arrows, connecting dotted lines, and the momentum ratio.
 - The MACD pane highlights the two compared zones with semi-transparent overlays and area labels.
-
-**Feature sequence visualization:**
-
-- `features`: original strokes (raw) as candlestick-like bars.
-- `mergedFeatures`: containment-merged feature bars.
-- Merged bars are highlighted with yellow dots/overlays.
 
 ## Configuration & Parameterization
 
@@ -203,6 +197,7 @@ chanlun/
 │   ├── center.js
 │   ├── divergence.js
 │   └── analyzer.js
+├── vendor/             # Vendored KLineChart 10.0.2 UMD (offline, SRI-verified)
 ├── tests/              # All tests run with `node tests/run.js`
 ├── package.json        # Test scripts + eslint dev dependency (no runtime dependencies)
 ├── LICENSE             # MIT
@@ -227,7 +222,7 @@ LIVE_NETWORK=1 node tests/run.js tests/live-network.test.js
 npm ci && npm run lint
 ```
 
-An optional real Chromium smoke test checks chart startup, period switching, WebSocket subscription wiring, and the visible fallback when the KLineChart CDN is unavailable. It uses the pinned Playwright version and requires network access for the CDN:
+An optional real Chromium smoke test checks chart startup, period switching, WebSocket subscription wiring, and the visible fallback when the vendored KLineChart file is missing. It uses the pinned Playwright version and needs no external network access:
 
 ```bash
 npm run test:browser:setup   # installs playwright@1.65.0 + chromium
@@ -270,7 +265,9 @@ cd chanlun
 ```
 
 All JavaScript is loaded directly from `src/` and local files. No build step or
-installation is required. KLineChart is loaded from a CDN with SRI.
+installation is required. KLineChart 10.0.2 is vendored at
+`vendor/klinecharts.min.js` (with SRI, identical to the official npm artifact), so
+the page works offline and no CDN is contacted.
 
 ## License
 

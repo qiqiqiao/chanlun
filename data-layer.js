@@ -390,6 +390,17 @@
       if (typeof ts === 'number' && (lastBarTs === null || ts > lastBarTs)) lastBarTs = ts
     }
 
+    // 关闭当前订阅并让进行中的重连回补失效（幂等）。
+    // 换源 / 交易所不支持订阅（早退）/ 解绑都必须先走这里：否则旧 socket 会继续
+    // 往新图表推实时K线，旧代际的 REST 回补也可能把过期数据打到新图表上。
+    function dropActiveSubscription() {
+      subSeq++
+      lastBarTs = null
+      if (!activeWs) return
+      try { activeWs.close() } catch (e) { /* noop */ }
+      activeWs = null
+    }
+
     // 重连回补：从最新K线往回翻页，收集 >= sinceTs 的K线，返回升序数组。
     // 不依赖交易所“向前分页”的方向语义（OKX 的 before 返回最新一段而非紧邻一段），
     // 而是统一用“最新一页 + before 向前翻”直到覆盖 sinceTs，两家都适用。
@@ -488,16 +499,14 @@
       },
 
       subscribeBar: ({ symbol, period, callback }) => {
+        // 先失效旧代际并关闭旧订阅：即使下面的交易所不支持订阅而早退，
+        // 也不能让旧订阅继续推送（早退路径原先直接 return，会残留旧 socket）。
+        dropActiveSubscription()
         const ex = getExchange()
         if (!ex || !ex.subscribe) return
         const ticker = (symbol && symbol.ticker) || ''
-        // 同一时刻只保留一个订阅：先解绑旧订阅
-        if (activeWs) {
-          try { activeWs.close() } catch (e) { /* noop */ }
-          activeWs = null
-        }
         const key = cacheKey(ex, ticker, period)
-        const gen = ++subSeq
+        const gen = subSeq // dropActiveSubscription 已推进代际，本次订阅即当前代际
         const beforeOf = ex.beforeParam || ((ts) => ts)
         // 以缓存末根作为重连回补锚点（init 后缓存与图表末尾一致）
         const cached = cache.get(key)
@@ -541,12 +550,7 @@
       },
 
       unsubscribeBar: () => {
-        subSeq++ // 使进行中的回补失效
-        lastBarTs = null
-        if (activeWs) {
-          try { activeWs.close() } catch (e) { /* noop */ }
-          activeWs = null
-        }
+        dropActiveSubscription()
       }
     }
   }

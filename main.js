@@ -133,11 +133,6 @@
     strokeUp: '#ffb35c',
     strokeDown: '#55ccff',
     segment: '#ff5fa0',
-    // 特征序列（线段内特征方向笔的虚拟K线，未做包含合并）：up=青 / down=粉
-    featureUp: 'rgba(0, 229, 255, 0.9)',
-    featureDown: 'rgba(255, 107, 178, 0.9)',
-    // 特征序列包含处理高亮：被合并进上一根的原始特征笔（展示算法如何处理包含关系）
-    featureMerged: '#ffd54f',
     // MACD 副图面积高亮（背驰两段）：顶背驰红 / 底背驰绿
     divAreaTopStrong: 'rgba(255, 45, 85, 0.40)',
     divAreaTopWeak: 'rgba(255, 93, 122, 0.22)',
@@ -210,27 +205,34 @@
     })
   }
 
+  // 视图工厂（唯一来源）：ensureView（测试/无图表环境）与 createChartView（浏览器）
+  // 共用同一份字段定义，避免两处同构对象各自漂移。
+  // chanOptions / indOptions 与 state 共享引用：持久化恢复、UI 开关、绘制层读到的是
+  // 同一份对象，不存在「视图副本过期」；测试直接改 state.chanOptions 也即时生效。
+  function createView() {
+    return {
+      symbol: state.symbol,
+      exchange: state.exchange,
+      period: state.period,
+      chanState: null,
+      chanOptions: state.chanOptions,
+      indOptions: state.indOptions,
+      updater: createUpdater(),
+      chart: null,
+      volId: null,
+      macdId: null,
+      chanDivId: null
+    }
+  }
+
   // 惰性视图：浏览器 initCharts 会创建带图表的视图；测试环境不初始化
   // klinecharts 时，runChanCalc 仍需要一份状态容器。
   function ensureView() {
-    if (!mainView) {
-      mainView = {
-        symbol: state.symbol,
-        exchange: state.exchange,
-        period: state.period,
-        chanState: null,
-        // 与模块默认开关共享引用：测试直接改 state.chanOptions 即生效
-        chanOptions: state.chanOptions,
-        updater: createUpdater(),
-        chart: null,
-        volId: null,
-        macdId: null,
-        chanDivId: null
-      }
-    }
+    if (!mainView) mainView = createView()
     return mainView
   }
 
+  // 单图表：多周期联动已移除，视图唯一，无需按 indicator 反查
   function resolveView() {
     return ensureView()
   }
@@ -247,8 +249,8 @@
     return arr
   }
 
-  function runChanCalc(dataList, indicator) {
-    const view = resolveView(indicator)
+  function runChanCalc(dataList) {
+    const view = resolveView()
     const n = dataList.length
     if (!n) {
       updateStatus()
@@ -445,15 +447,22 @@
     link.href = canvas.toDataURL('image/png')
   }
 
+  // 标题文本缓存：实时行情每 tick 都会走到这里，文本未变就不碰 document.title
+  // （与状态栏 updateStatus 同一思路：避免每 tick 触发浏览器标签页重绘）。
+  let lastTitleText = null
   function updateTabTitle(symbol, price) {
     let fmt = ''
     if (typeof price === 'number' && isFinite(price)) {
       const decimals = price < 0.01 ? 6 : price < 1 ? 4 : 2
       fmt = price.toLocaleString('zh-CN', { maximumFractionDigits: decimals, minimumFractionDigits: 0 })
     }
-    document.title = fmt
+    const text = fmt
       ? symbol + ' ' + fmt + ' · 缠论图表'
       : symbol + ' · 缠论图表'
+    if (text !== lastTitleText) {
+      document.title = text
+      lastTitleText = text
+    }
   }
 
   // 从主图最后一根K线读取最新价并刷新标题
@@ -509,21 +518,7 @@
 
   // 创建图表视图：klinecharts 实例 + 缠论状态 + 显示开关 + 加载器
   function createChartView({ containerId }) {
-    const view = {
-      symbol: state.symbol,
-      exchange: state.exchange,
-      period: state.period,
-      chanState: null,
-      chanOptions: { ...state.chanOptions },
-      // 必须恢复持久化后的指标开关；写死 true 会导致刷新/切换交易所后
-      // 已关闭的 VOL/MACD 又被创建，复选框状态与图表不一致。
-      indOptions: { ...state.indOptions },
-      chart: null,
-      updater: createUpdater(),
-      volId: null,
-      macdId: null,
-      chanDivId: null
-    }
+    const view = createView()
     view.chart = klinecharts.init(containerId)
     view.chart.setStyles(darkStyles())
     view.chart.createIndicator({ name: 'CHAN', paneId: 'candle_pane' }, true)
@@ -749,13 +744,13 @@
   // 入口
   // ---------------------------------------------------------------------------
   function init() {
-    // 外部唯一 CDN 依赖缺失时给出可见提示（否则静默白屏）
+    // 图表库缺失时给出可见提示（否则静默白屏）
     if (typeof klinecharts === 'undefined') {
       const el = $('#chart')
       if (el) {
         const msg = document.createElement('div')
         msg.className = 'cdn-error'
-        msg.textContent = '图表库加载失败：无法从 cdn.jsdelivr.net 获取 klinecharts。请检查网络或代理后刷新页面。'
+        msg.textContent = '图表库加载失败：未找到 vendor/klinecharts.min.js。请确认该文件存在后刷新页面。'
         el.appendChild(msg)
       }
       return
@@ -776,11 +771,11 @@
       shortName: '背驰面积',
       series: 'normal',
       figures: [],
-      calc: (dataList, indicator) => {
+      calc: (dataList) => {
         // 复用 analyzer 增量维护的 MACD 柱序列（state.hists）：实时链路下
         // MACD 只在 analyzer 内按 macdStep O(1)/tick 续算，这里不再每 tick
         // 全量重算。chanState 缺失或长度不匹配（初始化时序）时回退全量。
-        const view = resolveView(indicator)
+        const view = resolveView()
         const chanState = view && view.chanState
         const hists = chanState && chanState.hists
         if (hists && hists.length === dataList.length) {

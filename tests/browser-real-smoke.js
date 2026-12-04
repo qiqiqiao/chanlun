@@ -116,13 +116,15 @@ async function run() {
     if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join('; '))
 
     const fallbackPage = await browser.newPage()
-    await fallbackPage.route('https://cdn.jsdelivr.net/npm/klinecharts@10.0.2/**', (route) => route.abort())
+    // 图表库已本地化（vendor/klinecharts.min.js），断网不再影响启动；
+    // 这里改为拦截本地 vendor 文件，验证缺失时的可见降级提示。
+    await fallbackPage.route('**/vendor/klinecharts.min.js', (route) => route.abort())
     await fallbackPage.goto(url, { waitUntil: 'domcontentloaded' })
     await fallbackPage.locator('#chart .cdn-error').waitFor({ state: 'visible', timeout: 10000 })
     const fallbackText = await fallbackPage.locator('#chart .cdn-error').textContent()
-    if (!fallbackText.includes('图表库加载失败')) throw new Error('CDN failure message is missing')
+    if (!fallbackText.includes('图表库加载失败')) throw new Error('Chart library failure message is missing')
 
-    process.stdout.write('Browser smoke passed: chart startup, 5m switch, WebSocket subscription, CDN fallback\n')
+    process.stdout.write('Browser smoke passed: chart startup, 5m switch, WebSocket subscription, vendor fallback\n')
   } finally {
     if (browser) await browser.close()
     await new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve()))

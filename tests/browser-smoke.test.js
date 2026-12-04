@@ -233,6 +233,57 @@ t('恢复持久化指标开关：初始图表与重建视图都不得创建已�
   assert.strictEqual(created.filter((n) => n === 'VOL').length, 1, 'VOL 不得重复创建: ' + created.join(','))
 })
 
+t('视图单一工厂：无图表惰性视图与带图表视图字段一致，且开关与 state 共享引用', () => {
+  const sb = runBrowser(CORE_FILES)
+  const chart = {
+    setStyles() {},
+    setSymbol() {},
+    setPeriod() {},
+    setDataLoader() {},
+    getDataList() { return [] },
+    getIndicators() { return [] },
+    removeIndicator() {},
+    createIndicator(value) { return (typeof value === 'string' ? value : value.name) + '_id' }
+  }
+  sb.klinecharts = { init: () => chart, dispose() {}, registerIndicator() {} }
+  sb.__CHANLUN_TEST__ = true
+  const fakeEl = {
+    addEventListener() {}, classList: { toggle() {} }, textContent: '', value: '', querySelectorAll: () => []
+  }
+  sb.document = {
+    readyState: 'loading',
+    addEventListener() {},
+    querySelector: () => fakeEl,
+    querySelectorAll: () => [],
+    createElement: () => ({
+      getContext: () => ({
+        beginPath() {}, moveTo() {}, arcTo() {}, closePath() {}, fill() {}, fillText() {},
+        set fillStyle(v) {}, set font(v) {}, set textAlign(v) {}, set textBaseline(v) {}
+      }),
+      width: 0, height: 0, toDataURL: () => ''
+    }),
+    head: { appendChild() {} }
+  }
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8'), sb, { filename: 'main.js' })
+
+  // 无图表路径（测试环境 / 未初始化 klinecharts）：惰性视图
+  const lazy = sb.__chanlunChart.resolveView()
+  // 带图表路径
+  sb.__chanlunChart.initCharts()
+  const view = sb.__chanlunChart.mainView
+  assert.notStrictEqual(lazy, view, 'initCharts 必须重建视图')
+  assert.deepStrictEqual(
+    Object.keys(lazy).sort(),
+    Object.keys(view).sort(),
+    '两条路径必须出自同一工厂：字段集合一致，不会各自漂移'
+  )
+  // 开关与 state 共享引用：不存在「视图副本过期」
+  assert.strictEqual(view.chanOptions, sb.__chanlunChart.state.chanOptions, 'chanOptions 必须与 state 共享引用')
+  assert.strictEqual(view.indOptions, sb.__chanlunChart.state.indOptions, 'indOptions 必须与 state 共享引用')
+  sb.__chanlunChart.state.chanOptions.segment = false
+  assert.strictEqual(view.chanOptions.segment, false, '改 state 必须即时反映到视图（绘制层读同一份）')
+})
+
 t('交易所订阅的 WebSocket 参数：OKX 心跳 / Binance 更宽静默阈值', () => {
   const sb = runBrowser(CORE_FILES)
   const calls = []

@@ -158,8 +158,6 @@ t('drawChan：横跨左边界的线段中枢被绘制（端到端回归）', () 
   app.__chanlunChart.state.chanOptions.fractal = false
   app.__chanlunChart.state.chanOptions.stroke = false
   app.__chanlunChart.state.chanOptions.segment = false
-  app.__chanlunChart.state.chanOptions.featureSeq = false
-  app.__chanlunChart.state.chanOptions.mergedFeatureSeq = false
   app.__chanlunChart.state.chanOptions.segmentCenter = true
   app.__chanlunChart.state.chanOptions.strokeCenter = false
 
@@ -189,12 +187,14 @@ t('centerDirOf：中枢方向 = 价格进入中枢前的最后一条线段方向
     { dir: 'up', fromRaw: 200, toRaw: 300 },
     { dir: 'down', fromRaw: 300, toRaw: 400 }
   ]
+  // 第二参为预计算的 segToRaws（与 drawChan 内部调用同口径）
+  const segToRaws = segments.map((s) => s.toRaw)
   // 中枢 [200,300]：进入前的最后一条线段是 100-200(down) → 向下中枢
-  assert.strictEqual(app.__chanlunChart.centerDirOf(segments, { startRaw: 200, endRaw: 300 }), 'down')
+  assert.strictEqual(app.__chanlunChart.centerDirOf(segments, segToRaws, { startRaw: 200, endRaw: 300 }), 'down')
   // 中枢 [100,200]：进入前的最后一条是 0-100(up) → 向上中枢
-  assert.strictEqual(app.__chanlunChart.centerDirOf(segments, { startRaw: 100, endRaw: 200 }), 'up')
+  assert.strictEqual(app.__chanlunChart.centerDirOf(segments, segToRaws, { startRaw: 100, endRaw: 200 }), 'up')
   // 无前线段（中枢在最左）：兜底用第一条覆盖中枢起点的线段方向
-  assert.strictEqual(app.__chanlunChart.centerDirOf(segments, { startRaw: 0, endRaw: 100 }), 'up')
+  assert.strictEqual(app.__chanlunChart.centerDirOf(segments, segToRaws, { startRaw: 0, endRaw: 100 }), 'up')
 })
 
 t('fmtPrice：按量级自适应小数位', () => {
@@ -226,17 +226,15 @@ t('drawChan：全图层开启（含特征序列/合并/背驰/方向中枢）不
   const xAxis = { convertToPixel: (v) => v }
   const yAxis = { convertToPixel: (v) => 1000 - v }
 
-  // 全部图层默认开（含新特性），只跑绘制
+  // 全部图层默认开，只跑绘制
   const o = app.__chanlunChart.state.chanOptions
-  o.fractal = true; o.stroke = true; o.segment = true; o.featureSeq = true; o.mergedFeatureSeq = true
+  o.fractal = true; o.stroke = true; o.segment = true
   o.segmentCenter = true; o.strokeCenter = true; o.divergence = true
 
   const ret = app.__chanlunChart.drawChan({ ctx, chart, indicator: {}, bounding: {}, xAxis, yAxis })
   assert.strictEqual(ret, true)
-  // 关闭会用 fillRect 画K线实体的图层后，每中枢恰好 1 个填充矩形（中枢本身）
+  // 重跑一次（rects 清零后），全窗口下每中枢恰好 1 个填充矩形（中枢本身）
   rects.length = 0
-  o.mergedFeatureSeq = false
-  o.featureSeq = false
   app.__chanlunChart.drawChan({ ctx, chart, indicator: {}, bounding: {}, xAxis, yAxis })
   const fills = rects.filter((r) => r.kind === 'fill')
   assert.strictEqual(
@@ -244,6 +242,117 @@ t('drawChan：全图层开启（含特征序列/合并/背驰/方向中枢）不
     app.__chanlunChart.chanState.segmentCenters.length + app.__chanlunChart.chanState.strokeCenters.length,
     '全窗口下绘制全部中枢，且无额外矩形污染'
   )
+})
+
+t('drawChan：笔/线段/分型按颜色合并为单条路径（调用数下降，几何与配色不变）', () => {
+  const app = loadApp()
+  const bars = randomWalk(3000, 99)
+  app.__chanlunChart.runChanCalc(bars)
+  const chanState = app.__chanlunChart.chanState
+
+  // 记录每次 stroke()/fill() 提交时的样式与全部子路径坐标，用于断言「合并后几何不变」
+  function makeCtx() {
+    const committed = []
+    const counts = { beginPath: 0, stroke: 0, fill: 0, moveTo: 0, lineTo: 0, closePath: 0 }
+    let subpaths = null
+    let dash = ''
+    const ctx = {
+      fillStyle: '', strokeStyle: '', lineWidth: 0, font: '', textAlign: '', textBaseline: '',
+      setLineDash(v) { dash = (v || []).join(',') },
+      fillRect() {}, strokeRect() {},
+      beginPath() { counts.beginPath++; subpaths = [] },
+      moveTo(x, y) { counts.moveTo++; subpaths.push([[x, y]]) },
+      lineTo(x, y) { counts.lineTo++; subpaths[subpaths.length - 1].push([x, y]) },
+      closePath() { counts.closePath++ },
+      stroke() { counts.stroke++; committed.push({ op: 'stroke', style: ctx.strokeStyle, dash, subpaths }) },
+      fill() { counts.fill++; committed.push({ op: 'fill', style: ctx.fillStyle, dash, subpaths }) },
+      arc() {}, fillText() {}
+    }
+    return { ctx, committed, counts }
+  }
+  const chart = {
+    getVisibleRange: () => ({ realFrom: 0, realTo: 3000 }),
+    getBarSpace: () => ({ gapBar: 8, halfGapBar: 4 })
+  }
+  const xAxis = { convertToPixel: (v) => v }
+  const yAxis = { convertToPixel: (v) => 1000 - v }
+  const o = app.__chanlunChart.state.chanOptions
+  const LAYERS = ['fractal', 'stroke', 'segment', 'segmentCenter', 'strokeCenter', 'divergence']
+  const only = (key) => { for (const k of LAYERS) o[k] = k === key }
+  const draw = (ctx) => app.__chanlunChart.drawChan({ ctx, chart, indicator: {}, bounding: {}, xAxis, yAxis })
+  const visible = (arr, a, b) => arr.filter((e) => e[a] <= 2999 && e[b] >= 0)
+
+  // ---- 笔：up / down 各一条路径，各一次 stroke() ----
+  only('stroke')
+  let { ctx, committed, counts } = makeCtx()
+  draw(ctx)
+  const strokes = visible(chanState.strokes, 'fromRaw', 'toRaw')
+  const strokePts = (dir) => strokes.filter((s) => s.dir === dir)
+    .map((s) => [[s.fromRaw, 1000 - s.fromValue], [s.toRaw, 1000 - s.toValue]])
+  assert(strokes.some((s) => s.dir === 'up') && strokes.some((s) => s.dir === 'down'), '数据应同时含上下笔')
+  assert.strictEqual(counts.beginPath, 2, '笔应只建 2 条路径')
+  assert.strictEqual(counts.stroke, 2, '笔应只提交 2 次 stroke()（旧实现每笔一次）')
+  assert.strictEqual(counts.moveTo, strokes.length, '每笔一个子路径起点')
+  assert.strictEqual(counts.lineTo, strokes.length, '每笔一条线段')
+  assert.notStrictEqual(committed[0].style, committed[1].style, 'up / down 路径颜色必须不同')
+  assert.strictEqual(JSON.stringify(committed[0].subpaths), JSON.stringify(strokePts('up')), 'up 笔路径几何不变')
+  assert.strictEqual(JSON.stringify(committed[1].subpaths), JSON.stringify(strokePts('down')), 'down 笔路径几何不变')
+
+  // ---- 分型：顶 / 底各一条路径，各一次 fill() ----
+  only('fractal')
+  ;({ ctx, committed, counts } = makeCtx())
+  draw(ctx)
+  const fractals = visible(chanState.fractals, 'rawMiddle', 'rawMiddle')
+  const marker = Math.max(3.5, Math.min(7, 8 * 0.3))
+  const fxPts = (type) => fractals.filter((f) => f.type === type).map((f) => {
+    const x = f.rawMiddle
+    const y = type === 'top' ? 1000 - f.high + 3 : 1000 - f.low - 3
+    return type === 'top'
+      ? [[x, y - marker], [x - marker, y], [x + marker, y]]
+      : [[x, y + marker], [x - marker, y], [x + marker, y]]
+  })
+  assert(fractals.some((f) => f.type === 'top') && fractals.some((f) => f.type === 'bottom'), '数据应同时含顶底分型')
+  assert.strictEqual(counts.beginPath, 2, '分型应只建 2 条路径')
+  assert.strictEqual(counts.fill, 2, '分型应只提交 2 次 fill()（旧实现每个分型一次）')
+  assert.strictEqual(counts.moveTo, fractals.length, '每个分型一个三角形起点')
+  assert.strictEqual(counts.lineTo, fractals.length * 2, '每个分型两条边')
+  assert.strictEqual(counts.closePath, fractals.length, '每个三角形必须 closePath（否则填充会连成折线）')
+  assert.notStrictEqual(committed[0].style, committed[1].style, '顶 / 底路径颜色必须不同')
+  assert.strictEqual(JSON.stringify(committed[0].subpaths), JSON.stringify(fxPts('top')), '顶分型路径几何不变')
+  assert.strictEqual(JSON.stringify(committed[1].subpaths), JSON.stringify(fxPts('bottom')), '底分型路径几何不变')
+
+  // ---- 线段：正常一条路径；被破坏段单独一条虚线路径 ----
+  only('segment')
+  ;({ ctx, committed, counts } = makeCtx())
+  draw(ctx)
+  const segments = visible(chanState.segments, 'fromRaw', 'toRaw')
+  const segPts = (destroyed) => segments.filter((s) => (s.destroyed === true) === destroyed).map((s) => [
+    [s.fromRaw, 1000 - (s.dir === 'up' ? s.from.low : s.from.high)],
+    [s.toRaw, 1000 - (s.dir === 'up' ? s.to.high : s.to.low)]
+  ])
+  assert(segments.length >= 1, '数据应产生线段')
+  assert.strictEqual(counts.stroke, 1, '无被破坏段时只提交 1 次 stroke()')
+  assert.strictEqual(counts.beginPath, 1, '无被破坏段时只建 1 条路径')
+  assert.strictEqual(committed[0].dash, '', '正常线段必须是实线')
+  assert.strictEqual(JSON.stringify(committed[0].subpaths), JSON.stringify(segPts(false)), '正常线段几何不变')
+
+  // 开启线段破坏扩展规则 → 出现第二条虚线路径。
+  // 必须新建 app：updater 的算法 config 在创建时快照，复用旧 app 不会重算。
+  const app2 = loadApp()
+  app2.__chanlunChart.state.chanOptions.segmentDestroy = true
+  app2.__chanlunChart.runChanCalc(bars)
+  const o2 = app2.__chanlunChart.state.chanOptions
+  for (const k of LAYERS) o2[k] = k === 'segment'
+  const r2 = makeCtx()
+  app2.__chanlunChart.drawChan({ ctx: r2.ctx, chart, indicator: {}, bounding: {}, xAxis, yAxis })
+  const segs2 = visible(app2.__chanlunChart.chanState.segments, 'fromRaw', 'toRaw')
+  const destroyed = segs2.filter((s) => s.destroyed === true)
+  assert(destroyed.length >= 1, '扩展规则下应出现 destroyed 线段')
+  assert.strictEqual(r2.counts.stroke, 2, '正常 + 被破坏各提交一次 stroke()')
+  assert.strictEqual(r2.committed[0].dash, '', '正常线段必须是实线')
+  assert.strictEqual(r2.committed[1].dash, '6,4', '被破坏线段必须是虚线')
+  assert.notStrictEqual(r2.committed[0].style, r2.committed[1].style, '被破坏线段必须用警示色')
+  assert.strictEqual(r2.counts.moveTo, segs2.length, '两条路径合起来仍覆盖全部线段')
 })
 
 t('darkStyles：红涨绿跌切换生效', () => {
@@ -389,7 +498,7 @@ t('drawChan：窗口包含中枢主体时正常绘制（不回归）', () => {
   const xAxis = { convertToPixel: (v) => v }
   const yAxis = { convertToPixel: (v) => 1000 - v }
   const o = app.__chanlunChart.state.chanOptions
-  o.fractal = false; o.stroke = false; o.segment = false; o.featureSeq = false; o.mergedFeatureSeq = false
+  o.fractal = false; o.stroke = false; o.segment = false
   o.segmentCenter = true; o.strokeCenter = false
 
   app.__chanlunChart.drawChan({ ctx, chart, indicator: {}, bounding: {}, xAxis, yAxis })

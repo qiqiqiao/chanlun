@@ -501,7 +501,7 @@ function FakeExchange(klinesByOpts) {
     this.subCb = cb
     this.subArgs = { symbol, period }
     this.subOpts = opts
-    return { close: () => { this.subClosed = true } }
+    return { close: () => { this.subClosed = true; this.subClosedCount = (this.subClosedCount || 0) + 1 } }
   }
 }
 
@@ -646,6 +646,46 @@ t('加载器：订阅/解绑', () => {
   assert.strictEqual(env.dataEvts.length, 1, '订阅推送后触发 onData')
   env.loader.unsubscribeBar()
   assert.strictEqual(ex.subClosed, true)
+})
+
+t('加载器：重复订阅必须先关闭旧订阅（旧回调不再收推送）', () => {
+  const ex = new FakeExchange({})
+  const env = mkLoader(ex)
+  const first = []
+  env.loader.subscribeBar({ symbol: { ticker: 'BTC' }, period: { type: 'day', span: 1 }, callback: (b) => first.push(b) })
+  const second = []
+  env.loader.subscribeBar({ symbol: { ticker: 'ETH' }, period: { type: 'day', span: 1 }, callback: (b) => second.push(b) })
+  assert.strictEqual(ex.subClosedCount, 1, '旧订阅必须先关闭，不得残留')
+  ex.subCb(bar(1, 1))
+  assert.deepStrictEqual(first, [], '旧回调不得再收到推送')
+  assert.strictEqual(second.length, 1, '只有最新订阅的回调收到推送')
+})
+
+t('加载器：换到不支持订阅的交易所（早退）也必须关闭旧订阅并失效回补', async () => {
+  const ex = new FakeExchange({})
+  let current = ex
+  const cache = dl.createKlineCache()
+  const errors = []
+  const loader = dl.createKlineLoader({
+    getExchange: () => current,
+    cache,
+    onError: (msg) => errors.push(msg),
+    onData: () => {}
+  })
+  const bars = []
+  loader.subscribeBar({ symbol: { ticker: 'BTC' }, period: { type: 'day', span: 1 }, callback: (b) => bars.push(b) })
+  const oldOnReconnect = ex.subOpts.onReconnect
+  cache.set('Fake:BTC:day-1', [bar(10, 10), bar(11, 11)])
+
+  // 切到没有 subscribe 的交易所：subscribeBar 走早退路径
+  current = { label: 'NoSub', periodStr: (type, span) => type + '-' + span, fetchKlines: async () => [] }
+  loader.subscribeBar({ symbol: { ticker: 'ETH' }, period: { type: 'day', span: 1 }, callback: (b) => bars.push(b) })
+  assert.strictEqual(ex.subClosed, true, '早退路径也必须关闭旧订阅（否则旧 socket 继续往新图表推数据）')
+
+  // 旧代际的重连回补不得再打到新图表
+  await oldOnReconnect()
+  assert.deepStrictEqual(bars, [], '旧代际回补必须失效')
+  assert.deepStrictEqual(errors, [], '旧代际回补不得再上报错误')
 })
 
 t('加载器：实时订阅同步缓存并按时间戳覆盖', () => {

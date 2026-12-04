@@ -22,6 +22,7 @@ index.html     脚本按依赖顺序加载（无构建步骤）
 ├─ realtime.js         实时行情更新策略（内容签名判末根变化，P0 修复）
 ├─ chart-drawing.js    缠论主图与背驰副图绘制
 ├─ main.js             页面状态、图表集成、缠论绘制与 UI 交互
+├─ vendor/             klinecharts 10.0.2 UMD 本地副本（离线可用，SRI 校验）
 ├─ package.json        测试脚本 + eslint 开发依赖（无运行时依赖）
 ├─ LICENSE             MIT
 ├─ .github/workflows/  CI
@@ -101,7 +102,7 @@ node tests/run.js tests/segment-edge.test.js   # 单文件
 npm ci && npm run lint        # ESLint 静态检查（问题导向规则，需 Node 18+）
 ```
 
-真实 Chromium 浏览器冒烟测试（需联网安装 Playwright / Chromium，并访问固定版本的 KLineChart CDN）：
+真实 Chromium 浏览器冒烟测试（需联网安装 Playwright / Chromium；页面本身已离线可用，图表库走本地 `vendor/klinecharts.min.js`）：
 
 ```bash
 npm run test:browser:setup   # 等价于下面两条：安装 playwright@1.65.0 + chromium
@@ -123,9 +124,9 @@ npm run test:browser
 线段采用《教你炒股票》67/71 课特征序列法，状态机含 `pending`（第二种情况/缺口）
 `pendingFeatures`（新线段特征序列）与否定判断（`negExtreme`）。
 
-每个线段附带 `features`（特征序列可视化数据）：扫描过程中实际用到的特征方向笔，
+每个线段附带 `features`（特征序列数据）：扫描过程中实际用到的特征方向笔，
 按原始顺序记录（不做包含合并），含确认分型的第三个元素；第二种情况确认时，
-`pendingRaw` 作为新线段特征序列挂载。图表「特征序列」开关默认开启。
+`pendingRaw` 作为新线段特征序列挂载。仅作为输出数据供调试/校验，图表不绘制。
 
 > ⚠️ 已修复（2024-08）：旧版在“缺口分型被否定”时 `features.concat(pendingFeatures)`，
 > 把新线段方向（旧线段的非特征元素）混入旧线段特征序列、同时丢失待确认期间被
@@ -150,15 +151,13 @@ npm run test:browser
 }
 ```
 
-`segments[].features` 是**特征序列可视化数据**：该线段特征方向的原始笔（未做包含
+`segments[].features` 是**特征序列数据**：该线段特征方向的原始笔（未做包含
 合并），按扫描顺序记录，含确认分型的第三个元素；每项为
-`{ si, dir, high, low, fromRaw, toRaw, fromValue, toValue }`。图表「特征序列」
-开关默认开启，绘制为特征方向的虚拟K线（影线 + 开盘/收盘小横线）。
+`{ si, dir, high, low, fromRaw, toRaw, fromValue, toValue }`。
 
 `segments[].mergedFeatures` 是**包含合并后的标准特征K线**（判定即基于它）：把包含
 关系的特征元素就地合并（向上取高、向下取低，方向看前两个元素），每根合并K线的
 `fromRaw/toRaw` 覆盖参与合并的全部原始笔、`fromValue/toValue` 为最左开盘到最右收盘。
-图表「特征序列·合并」开关默认开启，以实体K线（实体+影线，沿用青/粉）叠加绘制。
 
 ## 图表可视化
 
@@ -170,8 +169,6 @@ npm run test:browser
   段画进长框，避免盖住离开中枢后的走势；上下轨价格标签贴在核心区间右边界外侧。
   中枢颜色跟随 K线涨跌色（勾选「红涨绿跌」后向上红/向下绿，否则向上绿/向下红），
   方向 = 价格进入中枢前的最后一条线段方向，开关独立。
-- **特征序列包含高亮**：「特征序列」图层中，被包含合并“吃掉”的原始特征笔以黄色
-  高亮并加圆点标记，直观展示算法如何处理包含关系（青色/粉色为未被合并的独立笔）。
 - **背驰标注**：
   - 趋背 = 比较区间内 ≥2 个同向中枢；盘背 = 1 个中枢；
   - 强/弱背驰（大级别动量是否同步衰减）用实心/空心圆点区分；

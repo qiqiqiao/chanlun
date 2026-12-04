@@ -123,8 +123,34 @@
     return lo < n ? segments[lo].dir : 'up'
   }
 
-  function drawChan({ ctx, chart, indicator, bounding, xAxis, yAxis }) {
-    const view = resolveView(indicator)
+  // 线段 toRaw 数组缓存：drawChan 每帧（缩放/平移/实时 tick）都会调用，而
+  // segments 数组引用只在 analyzer 重算后变化。按 view 用 WeakMap 缓存，避免
+  // 每帧分配一个 n 元素数组；WeakMap 不持有 view 引用，不会泄漏。
+  const segToRawsCache = new WeakMap()
+  function segToRawsOf(view, segments) {
+    let cache = segToRawsCache.get(view)
+    if (!cache || cache.src !== segments) {
+      cache = { src: segments, arr: segments.map((s) => s.toRaw) }
+      segToRawsCache.set(view, cache)
+    }
+    return cache.arr
+  }
+
+  // 填充 [a, b] 内每根 MACD 柱的半透明高亮（零分配：旧实现每个背驰每帧分配
+  // 2 个 [from, to] 区间数组）。
+  function fillHistBars(ctx, X, Y, y0, gapBar, halfGapBar, histAt, histLength, a0, b0, from, to) {
+    const a = Math.max(from, a0)
+    const b = Math.min(to, b0)
+    for (let i = a; i <= b && i < histLength; i++) {
+      const h = histAt(i)
+      const top = Math.min(y0, Y(h))
+      const bot = Math.max(y0, Y(h))
+      ctx.fillRect(X(i) - halfGapBar, top, gapBar, Math.max(1, bot - top))
+    }
+  }
+
+  function drawChan({ ctx, chart, bounding, xAxis, yAxis }) {
+    const view = resolveView()
     const chanState = view.chanState
     if (!chanState) return true
     const opts = view.chanOptions
@@ -136,8 +162,8 @@
     const Y = (value) => yAxis.convertToPixel(value)
 
     // 中枢方向缓存：centerDirOf 使用二分查找 O(log 线段数)，同一中心在本次重绘中可能被两次查询
-    // （线段中枢 + 笔中枢），缓存避免重复计算。
-    const segToRaws = chanState.segments.map((s) => s.toRaw)
+    // （线段中枢 + 笔中枢），缓存避免重复计算。segToRaws 按 segments 引用跨帧复用。
+    const segToRaws = segToRawsOf(view, chanState.segments)
     const centerDirCache = new Map()
     const centerDirOfCached = (cc) => {
       let dir = centerDirCache.get(cc)
@@ -175,59 +201,81 @@
     }
 
     // 2. 线段（被“线段破坏”扩展规则强行终结的段用虚线 + 警示色区分）
+    //    按「正常 / 被破坏」合并为两条路径，各提交一次 stroke()：同色、互不重叠，
+    //    视觉等价，但省掉每段一次 beginPath + strokeStyle + stroke 的状态切换。
     if (opts.segment) {
       ctx.lineWidth = 2.2
       const setSegDash = typeof ctx.setLineDash === 'function' ? (on) => ctx.setLineDash(on ? [6, 4] : []) : null
-      forEachVisible(chanState.segments, (s) => s.fromRaw, (s) => s.toRaw, from, to, (seg) => {
-        const destroyed = seg.destroyed === true
-        ctx.strokeStyle = destroyed ? COLORS.segmentDestroyed : COLORS.segment
-        if (setSegDash) setSegDash(destroyed)
-        ctx.beginPath()
-        ctx.moveTo(X(seg.fromRaw), Y(seg.dir === 'up' ? seg.from.low : seg.from.high))
-        ctx.lineTo(X(seg.toRaw), Y(seg.dir === 'up' ? seg.to.high : seg.to.low))
-        ctx.stroke()
-      })
+      const segPath = (destroyed) => {
+        let n = 0
+        forEachVisible(chanState.segments, (s) => s.fromRaw, (s) => s.toRaw, from, to, (seg) => {
+          if ((seg.destroyed === true) !== destroyed) return
+          if (n === 0) ctx.beginPath() // 惰性建路径：该组为空时完全不碰 canvas
+          ctx.moveTo(X(seg.fromRaw), Y(seg.dir === 'up' ? seg.from.low : seg.from.high))
+          ctx.lineTo(X(seg.toRaw), Y(seg.dir === 'up' ? seg.to.high : seg.to.low))
+          n++
+        })
+        if (n) ctx.stroke()
+      }
+      ctx.strokeStyle = COLORS.segment
+      segPath(false)
+      ctx.strokeStyle = COLORS.segmentDestroyed
+      if (setSegDash) setSegDash(true)
+      segPath(true)
       if (setSegDash) setSegDash(false)
     }
 
-    // 5. 笔
+    // 5. 笔：按方向合并为两条路径（up / down 各提交一次 stroke()）
     if (opts.stroke) {
       ctx.lineWidth = 1.6
-      forEachVisible(chanState.strokes, (st) => st.fromRaw, (st) => st.toRaw, from, to, (s) => {
-        ctx.strokeStyle = s.dir === 'up' ? COLORS.strokeUp : COLORS.strokeDown
-        ctx.beginPath()
-        ctx.moveTo(X(s.fromRaw), Y(s.fromValue))
-        ctx.lineTo(X(s.toRaw), Y(s.toValue))
-        ctx.stroke()
-      })
+      const strokePath = (dir) => {
+        let n = 0
+        forEachVisible(chanState.strokes, (st) => st.fromRaw, (st) => st.toRaw, from, to, (s) => {
+          if (s.dir !== dir) return
+          if (n === 0) ctx.beginPath()
+          ctx.moveTo(X(s.fromRaw), Y(s.fromValue))
+          ctx.lineTo(X(s.toRaw), Y(s.toValue))
+          n++
+        })
+        if (n) ctx.stroke()
+      }
+      ctx.strokeStyle = COLORS.strokeUp
+      strokePath('up')
+      ctx.strokeStyle = COLORS.strokeDown
+      strokePath('down')
     }
 
-    // 6. 分型
+    // 6. 分型：顶 / 底各合并为一条路径（每条路径内三角形同向，nonzero 填充等价），
+    //    各提交一次 fill()，省掉每个分型一次 beginPath + fillStyle + fill
     if (opts.fractal) {
       const marker = Math.max(3.5, Math.min(7, gapBar * 0.3))
       ctx.lineWidth = 1
-      forEachVisible(chanState.fractals, (f) => f.rawMiddle, (f) => f.rawMiddle, from, to, (f) => {
-        const x = X(f.rawMiddle)
-        if (f.type === 'top') {
-          const y = Y(f.high) + 3
-          ctx.fillStyle = COLORS.fractalTop
-          ctx.beginPath()
-          ctx.moveTo(x, y - marker)
-          ctx.lineTo(x - marker, y)
-          ctx.lineTo(x + marker, y)
+      const fractalPath = (type) => {
+        let n = 0
+        forEachVisible(chanState.fractals, (f) => f.rawMiddle, (f) => f.rawMiddle, from, to, (f) => {
+          if (f.type !== type) return
+          if (n === 0) ctx.beginPath()
+          const x = X(f.rawMiddle)
+          if (type === 'top') {
+            const y = Y(f.high) + 3
+            ctx.moveTo(x, y - marker)
+            ctx.lineTo(x - marker, y)
+            ctx.lineTo(x + marker, y)
+          } else {
+            const y = Y(f.low) - 3
+            ctx.moveTo(x, y + marker)
+            ctx.lineTo(x - marker, y)
+            ctx.lineTo(x + marker, y)
+          }
           ctx.closePath()
-          ctx.fill()
-        } else {
-          const y = Y(f.low) - 3
-          ctx.fillStyle = COLORS.fractalBottom
-          ctx.beginPath()
-          ctx.moveTo(x, y + marker)
-          ctx.lineTo(x - marker, y)
-          ctx.lineTo(x + marker, y)
-          ctx.closePath()
-          ctx.fill()
-        }
-      })
+          n++
+        })
+        if (n) ctx.fill()
+      }
+      ctx.fillStyle = COLORS.fractalTop
+      fractalPath('top')
+      ctx.fillStyle = COLORS.fractalBottom
+      fractalPath('bottom')
     }
 
     // 7. 笔背驰标记：▼/▲ 箭头 + 与前比较笔的虚线连接 + 趋背/盘背区分 + 强度比
@@ -315,7 +363,7 @@
   // 高亮（与蜡烛图 ▼/▲ 标记同一来源 chanState.divergences），并用虚线连接两段，
   // 在各自末端标注面积数值（面积 = 动量强度 × 窗口K线数）。
   function drawChanDiv({ ctx, chart, indicator, bounding, xAxis, yAxis }) {
-    const view = resolveView(indicator)
+    const view = resolveView()
     const chanState = view.chanState
     if (!chanState || !chanState.divergences || !chanState.divergences.length) return true
     const range = chart.getVisibleRange()
@@ -350,16 +398,8 @@
       const color = areaColor(d)
       ctx.fillStyle = color
       // 两段走势的 MACD 柱区域高亮
-      for (const rng of [[prev.fromRaw, prev.toRaw], [cur.fromRaw, cur.toRaw]]) {
-        const a = Math.max(from, rng[0])
-        const b = Math.min(to, rng[1])
-        for (let i = a; i <= b && i < histLength; i++) {
-          const h = histAt(i)
-          const top = Math.min(y0, Y(h))
-          const bot = Math.max(y0, Y(h))
-          ctx.fillRect(X(i) - halfGapBar, top, gapBar, Math.max(1, bot - top))
-        }
-      }
+      fillHistBars(ctx, X, Y, y0, gapBar, halfGapBar, histAt, histLength, prev.fromRaw, prev.toRaw, from, to)
+      fillHistBars(ctx, X, Y, y0, gapBar, halfGapBar, histAt, histLength, cur.fromRaw, cur.toRaw, from, to)
       // 虚线连接两段（基准段末端 → 背驰段末端）
       if (dash) {
         ctx.strokeStyle = color
